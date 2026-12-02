@@ -7,18 +7,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from itertools import product
-from typing import Any, Dict, Iterator, List, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Sequence
 
 
 @dataclass(frozen=True)
 class FastWeightAxis:
     """Architectural choices for the programmed (fast) network / linear attention."""
 
-    d_model: Sequence[int] = (64, 128, 256)
+    d_model: Sequence[int] = (64, 128, 256, 512)
     n_heads: Sequence[int] = (1, 2, 4, 8)
-    kv_dim: Sequence[int] = (16, 32, 64)  # key/value dimension per head
+    kv_dim: Sequence[int] = (16, 32, 64, 128)
     normalize: Sequence[bool] = (True, False)
-    kernel: Sequence[str] = ("elwise", "elu+1", "identity")
+    kernel: Sequence[str] = ("elwise", "elu+1", "identity", "relu")
 
     def points(self) -> List[Dict[str, Any]]:
         keys = ["d_model", "n_heads", "kv_dim", "normalize", "kernel"]
@@ -31,16 +31,17 @@ class ProgrammerAxis:
     """Update rules that the slow network uses to write into fast weights."""
 
     update_rule: Sequence[str] = (
-        "outer_product",      # classic 1991 additive outer product
-        "delta_rule",         # Schlag et al. correction
+        "outer_product",
+        "delta_rule",
         "gated_outer_product",
-        "push_pull_dual",     # two complementary programming signals
+        "push_pull_dual",
     )
     learning_rate_schedule: Sequence[str] = ("constant", "learned", "annealed")
+    write_mode: Sequence[str] = ("online", "batched")
 
     def points(self) -> List[Dict[str, Any]]:
-        keys = ["update_rule", "learning_rate_schedule"]
-        values = [self.update_rule, self.learning_rate_schedule]
+        keys = ["update_rule", "learning_rate_schedule", "write_mode"]
+        values = [self.update_rule, self.learning_rate_schedule, self.write_mode]
         return [dict(zip(keys, combo)) for combo in product(*values)]
 
 
@@ -52,7 +53,6 @@ class DesignSpace:
     programmer: ProgrammerAxis = field(default_factory=ProgrammerAxis)
 
     def enumerate(self) -> Iterator[Dict[str, Any]]:
-        """Yield every (fast_config, programmer_config) pair."""
         for f in self.fast.points():
             for p in self.programmer.points():
                 yield {"fast": f, "programmer": p}
@@ -61,10 +61,6 @@ class DesignSpace:
         return len(self.fast.points()) * len(self.programmer.points())
 
     def to_brute_genius_space(self) -> Dict[str, Any]:
-        """
-        Convert to the discrete space format expected by brute_genius_plan.
-        Axes are named so the ranking can be inspected later.
-        """
         return {
             "axes": {
                 "fast.d_model": list(self.fast.d_model),
@@ -74,6 +70,24 @@ class DesignSpace:
                 "fast.kernel": list(self.fast.kernel),
                 "programmer.update_rule": list(self.programmer.update_rule),
                 "programmer.learning_rate_schedule": list(self.programmer.learning_rate_schedule),
+                "programmer.write_mode": list(self.programmer.write_mode),
             },
             "size": self.size(),
         }
+
+    def shrink(self, max_combos: int = 200) -> "DesignSpace":
+        """Return a smaller space useful for local demos / CI."""
+        return DesignSpace(
+            fast=FastWeightAxis(
+                d_model=(64, 128),
+                n_heads=(2, 4),
+                kv_dim=(16, 32),
+                normalize=(True, False),
+                kernel=("elu+1", "elwise"),
+            ),
+            programmer=ProgrammerAxis(
+                update_rule=("outer_product", "delta_rule", "push_pull_dual"),
+                learning_rate_schedule=("constant", "learned"),
+                write_mode=("online",),
+            ),
+        )

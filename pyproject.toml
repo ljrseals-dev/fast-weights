@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "push-pull-fwp"
-version = "0.1.0"
+version = "0.2.0"
 description = "Push-Pull design space for Fast Weight Programmers / Linear Transformers with Brute Genius search"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -18,12 +18,17 @@ keywords = [
     "brute-genius",
     "combinatorial-search",
     "push-pull",
+    "associative-memory",
 ]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
@@ -36,6 +41,11 @@ dev = ["pytest>=7.0"]
 [project.urls]
 Homepage = "https://github.com/ljrseals-dev/push-pull-fast-weights"
 "Brute Genius" = "https://github.com/ljrseals-dev/redesigned-fiesta"
+Paper = "https://arxiv.org/abs/2102.11174"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

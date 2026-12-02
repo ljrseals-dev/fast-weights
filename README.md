@@ -2,142 +2,143 @@
 
 **Bridging the 1991 Fast Weight Programmer with modern Linear Transformers via exhaustive combinatorial search.**
 
+[![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 This repository formalizes a joint design space over:
 
-1. **Fast-weight (programmed) axis** — architectural choices of a linear Transformer / Fast Weight matrix
+1. **Fast-weight (programmed) axis** — architectural choices of a linear Transformer / Fast Weight matrix  
 2. **Slow-programmer (push) axis** — the update rule that writes into those fast weights
 
 The goal is to *force-search* the Cartesian product of these discrete choices using **Brute Genius** (exhaustive MCP combinatorial search) and a thin adapter layer inspired by `reimagined-spoon`.
 
 ---
 
-## 🧠 The Technical Core: Fast Weights are Linear Transformers
+## 🧠 Technical Core — Fast Weights ≡ Linear Transformers
 
 The 1991 Fast Weight Programmer (FWP) is the direct ancestor of the linear Transformer. A *slow* network learns to program the *fast* weights of a fast network through additive outer products of two activation vectors. In modern terminology these vectors are the **key** and **value**; the input **query** is multiplied by this dynamically changing fast-weight matrix.
 
-This additive outer-product update is mathematically equivalent to a Transformer with linearized self-attention (an “unnormalised linear Transformer”). Standard softmax Transformers combine the same principle with a softmax normalization. The key insight is that the fast-weight matrix *is* the attention state; the Transformer’s “context-dependent weight vectors” are exactly the programmed fast weights of the 1991 formulation.
+This additive outer-product update is mathematically equivalent to a Transformer with linearized self-attention (an “unnormalised linear Transformer”). Standard softmax Transformers combine the same principle with a softmax normalization. The key insight is that the **fast-weight matrix is the attention state**; the Transformer’s “context-dependent weight vectors” are exactly the programmed fast weights of the 1991 formulation.
 
-**Canonical reference**  
-Imanol Schlag, Kazuki Irie, Jürgen Schmidhuber.  
-*Linear Transformers Are Secretly Fast Weight Programmers.*  
-ICML 2021. https://arxiv.org/abs/2102.11174
+**Canonical references**
+- Jürgen Schmidhuber. *Learning to Control Fast-Weight Memories*. TR FKI-147-91, 1991.  
+- Imanol Schlag, Kazuki Irie, Jürgen Schmidhuber. *Linear Transformers Are Secretly Fast Weight Programmers*. ICML 2021. https://arxiv.org/abs/2102.11174
 
 ---
 
-## 🔧 The Tools for the Search
+## 🔧 Tools for the Search
 
 ### Brute Genius
-An MCP server that performs **exhaustive** combinatorial search. Given a discrete space it enumerates the full Cartesian product, scores every combination against an objective, and returns a ranked list — it does **not** sample or prune.
+MCP server that performs **exhaustive** combinatorial search. Given a discrete space it enumerates the full Cartesian product, scores every combination against an objective, and returns a ranked list — it does **not** sample or prune.
 
-Lifecycle:
-- `brute_genius_plan` — cost estimate before execution
-- `brute_genius_launch` — sharded execution across accelerators
-- `brute_genius_status` / `brute_genius_results` / `brute_genius_kill`
+- `brute_genius_plan` → cost estimate  
+- `brute_genius_launch` → sharded execution  
+- Source: https://github.com/ljrseals-dev/redesigned-fiesta
 
-Source: https://github.com/ljrseals-dev/redesigned-fiesta
+### reimagined-spoon spirit
+A tiny transformation / binding layer. In this repo the same role is played by `GridAdapter`: it flattens the nested design axes into the flat key-value format expected by scoring harnesses and MCP tools.
 
-### reimagined-spoon
-A very small PyPI utility package (v0.4.1). In this design it serves as a lightweight transformation / binding layer — a mapping between the discrete “weight / transformer” parameter grid and the scoring harness that Brute Genius expects.
+---
+
+## 🔄 The Push-Pull Design Paradigm
+
+“Push-pull” refers to paired complementary pathways. In the FWP / Transformer setting:
+
+- the **slow** network *pushes* updates into the fast weights  
+- the **fast** network’s output *pulls* the representation toward task-relevant features
+
+A push-pull search therefore optimises **both** sides of the loop simultaneously.
+
+---
+
+## 🚀 Quick Start
 
 ```bash
-pip install reimagined-spoon==0.4.1
+# from the unzipped repo
+pip install -e ".[dev]"
+
+# pure-Python ranking demo (no external services required)
+python examples/plan_and_launch.py
+
+# core Fast-Weight / Linear-Attention primitives
+python examples/demo_fast_weights.py
+
+# run tests
+pytest -q
 ```
 
 ---
 
-## 🔄 The “Push-Pull” Design Paradigm
+## 📦 What is inside
 
-In neural design, “push-pull” typically refers to paired, complementary pathways: a push kernel and a pull kernel whose effects are combined (often subtractively) to create a more robust representation.
+```
+src/push_pull_fwp/
+├── fast_weights.py   # FastWeightMatrix, LinearAttentionHead, MultiHeadLinearAttention
+├── space.py          # FastWeightAxis × ProgrammerAxis Cartesian product
+├── adapter.py        # GridAdapter (reimagined-spoon style)
+└── objectives.py     # analytic capacity + empirical associative-recall scores
+```
 
-In the FWP / Transformer context this maps naturally onto the slow (programmer) ↔ fast (programmed) loop:
+### Supported update rules
+| Rule                  | Description                                      |
+|-----------------------|--------------------------------------------------|
+| `outer_product`       | Classic 1991 additive outer product              |
+| `delta_rule`          | Residual correction (Schlag et al.)              |
+| `gated_outer_product` | Gated write                                      |
+| `push_pull_dual`      | Complementary push (+) and pull (−) signals      |
 
-- the **slow** network *pushes* updates into the fast weights
-- the **fast** network’s output *pulls* the representation toward task-relevant features
-
-A push-pull search therefore means optimizing **both** sides of this loop simultaneously — not just the Transformer weights, but the mechanism that programs them.
+### Supported feature maps (kernels)
+`identity`, `elwise`, `elu+1`, `relu`
 
 ---
 
 ## 🎯 Concrete Search Formulation
 
-Define a discrete Cartesian space with two axes:
+```python
+from push_pull_fwp import DesignSpace, GridAdapter, composite_objective
 
-### 1. Fast-weight (Transformer) axis
-Architectural choices such as:
-- `d_model`
-- number of linear-attention heads
-- key / value dimension
-- normalization on / off
-- kernel function (elwise, elu+1, etc.)
+space = DesignSpace()                    # full grid
+# or space = DesignSpace().shrink()      # small demo grid
 
-### 2. Slow-programmer (Push-Pull) axis
-The update rule for the fast weights, for example:
-- `outer_product` (the classic 1991 rule)
-- `delta_rule`
-- `gated_outer_product`
-- `push_pull_dual` (two complementary programming signals)
-
-**Workflow**
-
-```text
-brute_genius_plan(space, objective, max_cost_usd)
-→ if cost acceptable →
-brute_genius_launch(...)
-→ ranked list of (fast_config, programmer_rule, score)
+adapter = GridAdapter(space)
+for key, config in adapter.materialize():
+    score = composite_objective(config)
+    ...
 ```
 
-**What “optimal” means**  
-The winning combination is the one that best resolves the push-pull tension: the slow programmer must be expressive enough to write useful fast weights, yet the fast-weight update must remain stable and efficient. Because the design space is discrete and non-convex, exhaustive enumeration guarantees the global optimum *within the defined grid*.
+Hand the same space to Brute Genius:
 
----
-
-## Repository Layout
-
-```
-push-pull-fast-weights/
-├── README.md                 # this file
-├── LICENSE
-├── pyproject.toml
-├── src/
-│   └── push_pull_fwp/
-│       ├── __init__.py
-│       ├── space.py          # discrete axes definition
-│       ├── adapter.py        # reimagined-spoon style binding layer
-│       └── objectives.py     # scoring functions
-├── examples/
-│   └── plan_and_launch.py    # example Brute Genius workflow
-├── docs/
-│   └── design.md             # extended design notes
-└── tests/
-    └── test_space.py
+```python
+plan = brute_genius_plan(
+    space=space.to_brute_genius_space(),
+    objective="composite_objective",
+    max_cost_usd=5.0,
+)
 ```
 
 ---
 
-## Quick Start
+## 📊 Local Ranking Example
 
-```bash
-# clone / unzip
-cd push-pull-fast-weights
-pip install -e .
+Running `examples/plan_and_launch.py` on the shrunk space typically surfaces configurations that combine:
 
-# define a tiny space and plan a search (requires Brute Genius MCP)
-python examples/plan_and_launch.py
-```
+- `delta_rule` or `push_pull_dual` update  
+- moderate head count + sufficient `kv_dim`  
+- normalisation enabled  
+
+as the highest-scoring points — exactly the region the analytic capacity arguments and empirical recall tests predict.
 
 ---
 
 ## Citation
 
-If you use this design framing, please also cite the original 1991 FWP and the 2021 equivalence paper.
-
-```
+```bibtex
 @techreport{schmidhuber1991fwp,
-  author = {J{\"u}rgen Schmidhuber},
-  title  = {Learning to Control Fast-Weight Memories: An Alternative to Recurrent Nets},
+  author      = {J{\"u}rgen Schmidhuber},
+  title       = {Learning to Control Fast-Weight Memories: An Alternative to Recurrent Nets},
   institution = {Institut f{\"u}r Informatik, Technische Universit{\"a}t M{\"u}nchen},
-  number = {FKI-147-91},
-  year   = {1991}
+  number      = {FKI-147-91},
+  year        = {1991}
 }
 
 @inproceedings{schlag2021linear,
@@ -152,4 +153,4 @@ If you use this design framing, please also cite the original 1991 FWP and the 2
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT
