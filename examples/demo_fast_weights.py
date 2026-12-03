@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Quick demonstration of the FastWeightMatrix and LinearAttentionHead.
-Shows the classic outer-product programmer and the delta-rule improvement.
+Shows the outer-product programmer, the delta rule, and the push/pull family between them.
 """
 
 from __future__ import annotations
@@ -20,19 +20,11 @@ def demo_associative_memory():
     keys = rng.standard_normal((n, d))
     values = rng.standard_normal((n, d))
 
-    for rule in ("outer_product", "delta_rule", "push_pull_dual"):
-        fw = FastWeightMatrix(d, d, normalize=True, kernel="elu+1")
+    # pull=0 is the outer product, pull=1 the delta rule; push_pull_dual sits between.
+    for rule, pull in (("outer_product", 0.0), ("push_pull_dual", 0.25), ("push_pull_dual", 0.5), ("delta_rule", 1.0)):
+        fw = FastWeightMatrix(d, d, normalize=True, kernel="dpfp2")
         for i in range(n):
-            if rule == "push_pull_dual":
-                fw.update(
-                    keys[i], values[i],
-                    rule=rule,
-                    key_neg=keys[i] + 0.1 * rng.standard_normal(d),
-                    value_neg=0.2 * values[i],
-                )
-            else:
-                fw.update(keys[i], values[i], rule=rule)
-
+            fw.update(keys[i], values[i], rule=rule, pull=pull)
         sims = []
         for i in range(n):
             retrieved = fw.read(keys[i])
@@ -40,7 +32,7 @@ def demo_associative_memory():
                 np.linalg.norm(retrieved) * np.linalg.norm(values[i]) + 1e-8
             )
             sims.append(sim)
-        print(f"{rule:20s}  mean cosine similarity = {np.mean(sims):.4f}")
+        print(f"{rule:16s} pull={pull:<5}  mean cosine similarity = {np.mean(sims):.4f}")
 
 
 def demo_linear_attention():

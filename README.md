@@ -42,30 +42,35 @@ A tiny transformation / binding layer. In this repo the same role is played by `
 
 ## 🔄 The Push-Pull Design Paradigm
 
-“Push-pull” refers to paired complementary pathways. In the FWP / Transformer setting:
+One update rule contains both movements. With `f = φ(k)` (L2-normalised) and learning rate β:
 
-- the **slow** network *pushes* updates into the fast weights  
-- the **fast** network’s output *pulls* the representation toward task-relevant features
+```
+W ← W + β · ( v  −  pull · W f ) fᵀ
+        push ↑      pull ↑
+```
 
-A push-pull search therefore optimises **both** sides of the loop simultaneously.
+`pull = 0` is the 1991 outer-product programmer, `pull = 1` is the delta rule of Schlag et al.,
+and everything between is a genuine push-pull dual. The slow network *pushes* the new value in; the
+fast memory is *pulled* back by the fraction of the old content at that address you choose to erase.
 
 ---
 
 ## 🚀 Quick Start
 
 ```bash
-# from the unzipped repo
 pip install -e ".[dev]"
 
-# pure-Python ranking demo (no external services required)
-python examples/plan_and_launch.py
+python examples/demo_fast_weights.py       # primitives + the push/pull family
+python examples/plan_and_launch.py         # small ranking demo
 
-# core Fast-Weight / Linear-Attention primitives
-python examples/demo_fast_weights.py
+# the real thing: score the full 8,192-point grid (resumable; ~20 min on one CPU core)
+python examples/exhaustive_search.py --out results.jsonl
+python examples/refine_and_report.py results.jsonl --out RESULTS.md
 
-# run tests
-pytest -q
+pytest -q                                  # 20 tests
 ```
+
+The scored grid ships in `results/results.jsonl.gz`; the full write-up is `RESULTS.md`.
 
 ---
 
@@ -73,60 +78,55 @@ pytest -q
 
 ```
 src/push_pull_fwp/
-├── fast_weights.py   # FastWeightMatrix, LinearAttentionHead, MultiHeadLinearAttention
-├── space.py          # FastWeightAxis × ProgrammerAxis Cartesian product
-├── adapter.py        # GridAdapter (reimagined-spoon style)
-└── objectives.py     # analytic capacity + empirical associative-recall scores
+├── fast_weights.py   # kernels (identity, elu+1, relu, dpfp2), FastWeightMatrix, linear-attention heads
+├── space.py          # FastWeightAxis × ProgrammerAxis Cartesian product (8,192 points by default)
+├── bench.py          # vectorised associative-recall benchmark; every axis has a mechanism
+├── objectives.py     # evaluate(), composite_objective() (convenience), capacity upper bound
+├── analysis.py       # Pareto front, main effects, interactions, inert-axis detector
+└── adapter.py        # GridAdapter (reimagined-spoon style flattening / stable ids)
 ```
 
-### Supported update rules
-| Rule                  | Description                                      |
-|-----------------------|--------------------------------------------------|
-| `outer_product`       | Classic 1991 additive outer product              |
-| `delta_rule`          | Residual correction (Schlag et al.)              |
-| `gated_outer_product` | Gated write                                      |
-| `push_pull_dual`      | Complementary push (+) and pull (−) signals      |
+### Update rules
+| Rule                  | Update                                   |
+|-----------------------|------------------------------------------|
+| `outer_product`       | `W += β v fᵀ`  (1991 FWP)                |
+| `delta_rule`          | `W += β (v − W f) fᵀ`  (Schlag et al.)   |
+| `gated_outer_product` | `W = decay·W + β v fᵀ`  (forgetting)     |
+| `push_pull_dual`      | `W += β (v − pull·W f) fᵀ`               |
 
-### Supported feature maps (kernels)
-`identity`, `elwise`, `elu+1`, `relu`
+### Feature maps
+`identity` (true identity), `elu+1`, `relu`, `dpfp2` (4× wider, parameter-free), plus legacy `elwise`.
 
 ---
 
-## 🎯 Concrete Search Formulation
+## 📊 Measured findings (details and tables in `RESULTS.md`)
 
-```python
-from push_pull_fwp import DesignSpace, GridAdapter, composite_objective
+Random-key associative recall, zero-shot, 8,192 configurations × 4 seeds, then re-scored on fresh seeds
+at 8× heavier load where the coarse benchmark saturates.
 
-space = DesignSpace()                    # full grid
-# or space = DesignSpace().shrink()      # small demo grid
+1. **No rule wins on average.** `outer_product` has the best mean recall-AUC (0.52), `gated_outer_product`
+   by far the best recent-window accuracy (0.78 vs ≤0.39): a clean recall/recency trade-off.
+2. **Normalisation is what makes delta-style rules work.** Unnormalised, `delta_rule` and
+   `push_pull_dual` collapse (0.03 / 0.05); normalised they are the best two (0.59 / 0.63) on average.
+3. **The best pull is kernel-dependent.** With `dpfp2` (kv_dim=128 → 512-wide feature map, 256–1024 stored pairs) recall-AUC is
+   0.39 at pull=0, **0.87 at pull≈0.2**, 0.69 at pull=1: an interior optimum beats both endpoints
+   (fresh seeds, s.e. ≈ 0.01). With the signed `identity` kernel the best pull is ≤0.1 (0.98) and large pulls hurt (0.75 at pull=1).
+4. **Heavy-load winner:** one wide head + `dpfp2` + `push_pull_dual` (state 65,536). At equal d_model=128 and equal
+   state (32,768), 2 heads × kv 64 beat 8 heads × kv 32 (0.68 vs 0.60 heavy-load AUC).
+5. **Under a tiny state budget** (≤ 4,096) plain `identity` + `outer_product` is hard to beat.
+6. `elu+1` is near chance on random keys (recall-AUC 0.09). Do not generalise this to trained models.
 
-adapter = GridAdapter(space)
-for key, config in adapter.materialize():
-    score = composite_objective(config)
-    ...
-```
+### Claims in v0.2 that did not survive measurement
+- "`delta_rule` or `push_pull_dual` + moderate head count are the highest-scoring points": the v0.2
+  ranking came from hand-set multipliers (1.18 / 1.28) in the capacity term, and four of the eight axes
+  did not affect the empirical score at all. Both are fixed; see `CHANGELOG.md`.
 
-Hand the same space to Brute Genius:
-
-```python
-plan = brute_genius_plan(
-    space=space.to_brute_genius_space(),
-    objective="composite_objective",
-    max_cost_usd=5.0,
-)
-```
-
----
-
-## 📊 Local Ranking Example
-
-Running `examples/plan_and_launch.py` on the shrunk space typically surfaces configurations that combine:
-
-- `delta_rule` or `push_pull_dual` update  
-- moderate head count + sufficient `kv_dim`  
-- normalisation enabled  
-
-as the highest-scoring points — exactly the region the analytic capacity arguments and empirical recall tests predict.
+### Limitations
+- Synthetic random Gaussian keys and values; no training. Rankings describe the memory mechanism, not
+  language-model quality. Trained keys are correlated and will reorder kernels.
+- `learned` learning-rate schedules are not evaluable zero-shot and are not in the grid.
+- Coarse loads (≤128 pairs) saturate for large configs; use the heavy-load refinement stage to rank them.
+- Brute Genius integration is a data hand-off (`to_brute_genius_space`); it was not run here.
 
 ---
 

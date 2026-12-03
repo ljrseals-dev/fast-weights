@@ -35,7 +35,7 @@ def main() -> None:
     print(json.dumps(space.to_brute_genius_space()["axes"], indent=2))
     print()
 
-    print("Top configurations by composite_objective (capacity + empirical recall):\n")
+    print("Top configurations by composite_objective (mean of measured recall-AUC and recent-window accuracy).\nFor the real analysis use examples/exhaustive_search.py + examples/refine_and_report.py:\n")
     for rank, (key, score, flat) in enumerate(rank_space(space), 1):
         cap = sequence_memorization_capacity(flat)
         rec = associative_recall_score(flat, n_pairs=16, seed=0)

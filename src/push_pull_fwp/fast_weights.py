@@ -13,32 +13,65 @@ from typing import Literal, Optional
 import numpy as np
 
 
-KernelName = Literal["identity", "elwise", "elu+1", "relu"]
+KernelName = Literal["identity", "elwise", "elu+1", "relu", "dpfp2"]
+
+#: feature-map output width as a multiple of the input width
+KERNEL_EXPANSION = {"identity": 1, "elwise": 1, "elu+1": 1, "relu": 1, "dpfp2": 4}
+
+
+def phi_dim(kernel: str, d: int) -> int:
+    """Width of the feature map phi(x) for an input of width ``d``."""
+    return KERNEL_EXPANSION[kernel] * d
 
 
 def apply_kernel(x: np.ndarray, kernel: KernelName) -> np.ndarray:
-    """Feature map φ used to linearise attention. Always returns non-negative maps for stability."""
+    """Feature map phi applied along the last axis.
+
+    v0.3 change: ``identity`` is now a true identity (signed).  Before it was
+    ``abs(x)+0.1``, i.e. not an identity at all.  ``dpfp2`` is the deterministic
+    parameter-free projection of Schlag et al. (nu=2): relu([x,-x]) multiplied
+    with rolled copies of itself, giving 4x the width without extra projection
+    parameters.  ``elwise`` is kept for backward compatibility only.
+    """
     if kernel == "identity":
-        # shift into positive orthant for numerical safety with normalisation
-        return np.abs(x) + 0.1
+        return np.asarray(x, dtype=np.float64)
     if kernel == "elwise":
         return np.abs(x) + 1e-6
     if kernel == "elu+1":
         return np.where(x > 0, x + 1.0, np.exp(np.clip(x, -20, 20)))
     if kernel == "relu":
         return np.maximum(x, 0.0) + 1e-6
+    if kernel == "dpfp2":
+        r = np.concatenate([np.maximum(x, 0.0), np.maximum(-x, 0.0)], axis=-1)
+        return np.concatenate([r * np.roll(r, j, axis=-1) for j in (1, 2)], axis=-1)
     raise ValueError(f"Unknown kernel: {kernel}")
+
+
+def l2_normalize(f: np.ndarray, eps: float = 1e-8) -> np.ndarray:
+    return f / (np.linalg.norm(f, axis=-1, keepdims=True) + eps)
 
 
 class FastWeightMatrix:
     """
     The dynamic weight matrix W that is programmed by the slow network.
 
-    Update rules:
-      - outer_product : W ← W + φ(k) ⊗ v
-      - delta_rule    : W ← W + φ(k) ⊗ (v − W φ(k))
-      - gated         : W ← W + g · (φ(k) ⊗ v)
-      - push_pull_dual: W ← W + φ(k₊) ⊗ v₊ − φ(k₋) ⊗ v₋
+    With f = phi(k) (L2-normalised when ``normalize=True``) and learning rate
+    beta, the update rules are:
+
+      outer_product       W <- W + beta * v f^T                       (1991 FWP / unnormalised linear attention)
+      delta_rule          W <- W + beta * (v - W f) f^T               (Schlag et al. 2021)
+      gated_outer_product W <- decay * W + beta * v f^T               (forgetting gate)
+      push_pull_dual      W <- W + beta * (v - pull * W f) f^T        (push the new value, pull out
+                                                                       ``pull`` of what the address held)
+
+    ``push_pull_dual`` is a one-parameter family: pull=0 is the outer product,
+    pull=1 is the delta rule, anything between is a genuine dual.  (v0.2 used
+    an unrelated noisy "negative pair" write; passing ``key_neg``/``value_neg``
+    still adds that legacy term.)
+
+    ``normalize`` (v0.3): L2-normalise phi(k) and phi(q).  v0.2 meant a linear-
+    attention denominator z.q instead; that is still available as
+    ``denominator=True`` for non-negative kernels.
     """
 
     def __init__(
@@ -48,17 +81,21 @@ class FastWeightMatrix:
         normalize: bool = True,
         kernel: KernelName = "elu+1",
         eps: float = 1e-5,
+        denominator: bool = False,
     ):
         self.d_key = d_key
         self.d_value = d_value
         self.normalize = normalize
         self.kernel = kernel
         self.eps = eps
-        self.W = np.zeros((d_value, d_key), dtype=np.float64)
-        self.z = np.zeros(d_key, dtype=np.float64)
+        self.denominator = denominator
+        self.d_phi = phi_dim(kernel, d_key)
+        self.W = np.zeros((d_value, self.d_phi), dtype=np.float64)
+        self.z = np.zeros(self.d_phi, dtype=np.float64)
 
     def _phi(self, x: np.ndarray) -> np.ndarray:
-        return apply_kernel(x, self.kernel)
+        f = apply_kernel(np.asarray(x, dtype=np.float64), self.kernel)
+        return l2_normalize(f) if self.normalize else f
 
     def update(
         self,
@@ -69,46 +106,35 @@ class FastWeightMatrix:
         key_neg: Optional[np.ndarray] = None,
         value_neg: Optional[np.ndarray] = None,
         lr: float = 1.0,
+        pull: float = 0.5,
+        decay: float = 0.95,
     ) -> None:
-        k = self._phi(key)
+        f = self._phi(key)
         v = np.asarray(value, dtype=np.float64)
 
         if rule == "outer_product":
-            self.W += lr * np.outer(v, k)
-            self.z += lr * k
-
+            self.W += lr * np.outer(v, f)
+            self.z += lr * f
         elif rule == "delta_rule":
-            # residual write (Schlag et al.)
-            pred = self.W @ k
-            if self.normalize and np.dot(self.z, k) > self.eps:
-                pred = pred / (np.dot(self.z, k) + self.eps)
-            residual = v - pred
-            self.W += lr * np.outer(residual, k)
-            self.z += lr * k
-
+            self.W += lr * np.outer(v - self.W @ f, f)
+            self.z += lr * f
         elif rule == "gated_outer_product":
-            g = 1.0 if gate is None else float(gate)
-            self.W += lr * g * np.outer(v, k)
-            self.z += lr * g * k
-
+            d = decay if gate is None else float(gate)
+            self.W = d * self.W + lr * np.outer(v, f)
+            self.z = d * self.z + lr * f
         elif rule == "push_pull_dual":
-            if key_neg is None or value_neg is None:
-                raise ValueError("push_pull_dual requires key_neg and value_neg")
-            k_pos = k
-            k_neg = self._phi(key_neg)
-            v_neg = np.asarray(value_neg, dtype=np.float64)
-            self.W += lr * (np.outer(v, k_pos) - np.outer(v_neg, k_neg))
-            self.z += lr * (k_pos + k_neg)  # keep normaliser positive
-
+            self.W += lr * np.outer(v - pull * (self.W @ f), f)
+            self.z += lr * f
+            if key_neg is not None and value_neg is not None:  # legacy v0.2 pull term
+                self.W -= lr * np.outer(np.asarray(value_neg, dtype=np.float64), self._phi(key_neg))
         else:
             raise ValueError(f"Unknown update rule: {rule}")
 
     def read(self, query: np.ndarray) -> np.ndarray:
         q = self._phi(query)
         out = self.W @ q
-        if self.normalize:
-            denom = float(np.dot(self.z, q)) + self.eps
-            out = out / denom
+        if self.denominator:
+            out = out / (float(np.dot(self.z, q)) + self.eps)
         return out
 
     def reset(self) -> None:

@@ -18,12 +18,18 @@ Gradient-based hyper-parameter search can become trapped in local optima or simp
 - **Push** — the slow programmer’s ability to write useful, non-interfering updates into the fast-weight matrix
 - **Pull** — the fast network’s ability to read those weights and produce task-relevant representations
 
-Empirically this often surfaces as higher sequence-memorization capacity or better associative recall under the same parameter budget.
+Measured (RESULTS.md): "push" and "pull" are the two terms of `W += beta (v - pull * W f) f^T`.
+pull=0 is the 1991 outer product, pull=1 is the delta rule. The best pull depends on the kernel: with the
+non-negative `dpfp2` feature map a small pull (~0.2) beats both endpoints by a wide margin; with the signed
+`identity` kernel the outer product is already near-optimal and a large pull hurts under overload.
 
 ## Adapter role of reimagined-spoon
 
 `reimagined-spoon` is a tiny, dependency-free transformation package. In this repository the same spirit is captured by `GridAdapter`: it flattens nested axis dictionaries into the flat key-value format that most scoring harnesses and MCP tools expect, while preserving a stable string identity for each configuration.
 
 ## Safety
+
+Scores are produced by `push_pull_fwp.bench.evaluate` (random-key associative recall, zero-shot). Treat
+rankings as properties of the memory mechanism, not of trained language models.
 
 Always call `brute_genius_plan` first. The server refuses plans whose estimated cost exceeds the supplied `max_cost_usd` ceiling. Use `brute_genius_kill` as the emergency stop.

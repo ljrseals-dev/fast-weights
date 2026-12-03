@@ -12,15 +12,20 @@ from .objectives import (
     sequence_memorization_capacity,
     associative_recall_score,
     composite_objective,
+    evaluate,
+    cost,
+    Metrics,
 )
+from . import analysis
 from .fast_weights import (
     FastWeightMatrix,
     LinearAttentionHead,
     MultiHeadLinearAttention,
     apply_kernel,
+    phi_dim,
 )
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 __all__ = [
     "FastWeightAxis",
     "ProgrammerAxis",
@@ -29,6 +34,11 @@ __all__ = [
     "sequence_memorization_capacity",
     "associative_recall_score",
     "composite_objective",
+    "evaluate",
+    "cost",
+    "Metrics",
+    "analysis",
+    "phi_dim",
     "FastWeightMatrix",
     "LinearAttentionHead",
     "MultiHeadLinearAttention",
