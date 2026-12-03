@@ -51,6 +51,15 @@ def l2_normalize(f: np.ndarray, eps: float = 1e-8) -> np.ndarray:
     return f / (np.linalg.norm(f, axis=-1, keepdims=True) + eps)
 
 
+# v0.5 naming: "push" = write, "pull" = erase.  Old names stay accepted everywhere.
+RULE_ALIASES = {"write_erase": "push_pull_dual"}
+
+
+def canonical_rule(name: str) -> str:
+    """Map the v0.5 name ``write_erase`` onto the v0.3/v0.4 name ``push_pull_dual``."""
+    return RULE_ALIASES.get(name, name)
+
+
 class FastWeightMatrix:
     """
     The dynamic weight matrix W that is programmed by the slow network.
@@ -108,7 +117,11 @@ class FastWeightMatrix:
         lr: float = 1.0,
         pull: float = 0.5,
         decay: float = 0.95,
+        erase: Optional[float] = None,       # v0.5 name for ``pull``; wins if both are given
     ) -> None:
+        rule = canonical_rule(rule)
+        if erase is not None:
+            pull = erase
         f = self._phi(key)
         v = np.asarray(value, dtype=np.float64)
 

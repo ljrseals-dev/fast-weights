@@ -17,15 +17,18 @@ from .objectives import (
     Metrics,
 )
 from . import analysis
+from .model import CompiledModel
+from .compiler import compile_rule, CompiledRule, CompileError, BUILTIN_RULES
 from .fast_weights import (
     FastWeightMatrix,
     LinearAttentionHead,
     MultiHeadLinearAttention,
     apply_kernel,
     phi_dim,
+    canonical_rule,
 )
 
-__version__ = "0.3.0"
+__version__ = "0.6.0"
 __all__ = [
     "FastWeightAxis",
     "ProgrammerAxis",
@@ -43,4 +46,10 @@ __all__ = [
     "LinearAttentionHead",
     "MultiHeadLinearAttention",
     "apply_kernel",
+    "canonical_rule",
+    "compile_rule",
+    "CompiledRule",
+    "CompileError",
+    "BUILTIN_RULES",
+    "CompiledModel",
 ]

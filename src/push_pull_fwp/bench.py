@@ -34,17 +34,20 @@ recent_acc     accuracy on the last ``recent_w`` of ``recent_n`` stored pairs
                (identification still among all ``recent_n``) -> recency/forgetting
 params, state  parameter count of the attention block / fast-weight state size
 
+v0.4: ``evaluate(..., key_corr=rho)`` mixes a shared rank-8 structure into the keys
+(rho=0 is the v0.3 isotropic benchmark, bit-for-bit).
+
 ``learned`` learning-rate schedules need gradient training and are NOT
 evaluable by a synthetic zero-shot benchmark, so they are not in the grid.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field, asdict
-from typing import Any, Dict, Sequence
+from typing import Any, Dict, Optional, Sequence
 
 import numpy as np
 
-from .fast_weights import apply_kernel, l2_normalize, phi_dim
+from .fast_weights import apply_kernel, canonical_rule, l2_normalize, phi_dim
 
 LOADS = (16, 32, 64, 128)
 CHUNK = {"online": 1, "batched": 8}
@@ -103,6 +106,7 @@ def write_chunk(W: np.ndarray, f: np.ndarray, v: np.ndarray, t: np.ndarray, rule
     With c == 1 this is exactly ``FastWeightMatrix.update`` (tested).
     """
     b = _beta(schedule, t)
+    rule = canonical_rule(rule)
     if rule == "outer_product":
         return W + np.einsum("chv,chp,c->hvp", v, f, b)
     if rule == "delta_rule":
@@ -118,8 +122,11 @@ def write_chunk(W: np.ndarray, f: np.ndarray, v: np.ndarray, t: np.ndarray, rule
     raise ValueError(f"Unknown update rule: {rule}")
 
 
+KEY_RANK = 8   # rank of the shared structure injected when key_corr > 0
+
+
 def _run(c: Dict[str, Any], seed: int, noise: float, recent_n: int, recent_w: int,
-         pull: float, decay: float, loads: Sequence[int]):
+         pull: float, decay: float, loads: Sequence[int], key_corr: float = 0.0, program=None):
     rng = np.random.default_rng(seed)
     H, dh, dm = int(c["fast.n_heads"]), int(c["fast.kv_dim"]), int(c["fast.d_model"])
     kernel, normalize = c["fast.kernel"], bool(c["fast.normalize"])
@@ -132,7 +139,16 @@ def _run(c: Dict[str, Any], seed: int, noise: float, recent_n: int, recent_w: in
     Vp = rng.standard_normal((H, dh, dm)) / np.sqrt(dm)
     K = rng.standard_normal((n_max, dm))
     V = rng.standard_normal((n_max, dm))
-    Qn = K + noise * rng.standard_normal((n_max, dm))
+    qnoise = rng.standard_normal((n_max, dm))
+    if key_corr > 0.0:
+        # v0.4: correlated keys.  Extra random draws happen AFTER all v0.3 draws, so
+        # key_corr=0 reproduces v0.3 bit-for-bit.  K = sqrt(1-rho) N + sqrt(rho) z B with a
+        # shared rank-KEY_RANK basis B (unit per-coordinate variance, anisotropic like
+        # trained keys).  rho=0 -> isotropic Gaussian, rho->1 -> keys lie in a low-rank subspace.
+        B = rng.standard_normal((KEY_RANK, dm)) / np.sqrt(KEY_RANK)
+        Z = rng.standard_normal((n_max, KEY_RANK))
+        K = np.sqrt(1.0 - key_corr) * K + np.sqrt(key_corr) * (Z @ B)
+    Qn = K + noise * qnoise
 
     Fk = _phi(np.einsum("hdm,nm->nhd", P, K), kernel, normalize)      # (n,H,dphi)
     Fq = _phi(np.einsum("hdm,nm->nhd", P, Qn), kernel, normalize)
@@ -156,7 +172,12 @@ def _run(c: Dict[str, Any], seed: int, noise: float, recent_n: int, recent_w: in
             stop = min(start + chunk, min(l for l in loads if l > start))
             sl = slice(start, stop)
             f, v = Fk[sl], Vh[sl]                                     # (c,H,*)
-            W = write_chunk(W, f, v, np.arange(start, stop), rule, sched, pull, decay)
+            if program is None:
+                W = write_chunk(W, f, v, np.arange(start, stop), rule, sched, pull, decay)
+            else:                                       # compiled rule: one write at a time, source order
+                for t in range(start, stop):
+                    beta_t = float(_beta(sched, np.array([t]))[0])
+                    W = program.step(W, Fk[t], Vh[t], beta=beta_t, erase=pull, decay=decay)
             n_done = stop
             start = stop
             if n_done in loads:
@@ -175,17 +196,34 @@ def evaluate(
     pull: float = 0.5,
     decay: float = 0.95,
     loads: Sequence[int] = LOADS,
+    key_corr: float = 0.0,
+    erase: Optional[float] = None,
+    program=None,
 ) -> Metrics:
     """Run the benchmark for one flat config (``fast.*`` / ``programmer.*`` keys)."""
+    if not 0.0 <= key_corr < 1.0:
+        raise ValueError(f"key_corr must be in [0, 1), got {key_corr}")
     c = {**DEFAULTS, **config}
-    pull = float(config.get("programmer.pull", pull))   # explicit config key wins over the argument
+    c["programmer.update_rule"] = canonical_rule(c["programmer.update_rule"])
+    # erase strength (v0.3/v0.4 called it "pull"): argument ``erase`` > config keys > argument ``pull``
+    e_cfg, p_cfg = config.get("programmer.erase"), config.get("programmer.pull")
+    if e_cfg is not None and p_cfg is not None and float(e_cfg) != float(p_cfg):
+        raise ValueError("config has both programmer.erase and programmer.pull with different values")
+    if erase is not None:
+        pull = float(erase)
+    elif e_cfg is not None:
+        pull = float(e_cfg)
+    elif p_cfg is not None:
+        pull = float(p_cfg)
+    if program is not None and c["programmer.write_mode"] != "online":
+        raise ValueError("a compiled rule is applied one write at a time: write_mode must be 'online'")
     loads = tuple(sorted(set(loads)))
-    runs = [_run(c, s, noise, recent_n, recent_w, pull, decay, loads) for s in seeds]
+    runs = [_run(c, s, noise, recent_n, recent_w, pull, decay, loads, key_corr, program) for s in seeds]
     acc = {n: float(np.mean([r[0][n] for r in runs])) for n in loads}
     aucs = np.array([np.mean([r[0][n] for n in loads]) for r in runs])
     params, state = cost(c)
     notes = []
-    if c["programmer.update_rule"] in ("delta_rule", "push_pull_dual") and not c["fast.normalize"]:
+    if program is None and c["programmer.update_rule"] in ("delta_rule", "push_pull_dual") and not c["fast.normalize"]:
         notes.append("unnormalised delta-style write: unstable when |phi(k)|^2*beta > 2")
     return Metrics(
         recall_acc=acc,

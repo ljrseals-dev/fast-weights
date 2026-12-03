@@ -18,8 +18,8 @@ Gradient-based hyper-parameter search can become trapped in local optima or simp
 - **Push** — the slow programmer’s ability to write useful, non-interfering updates into the fast-weight matrix
 - **Pull** — the fast network’s ability to read those weights and produce task-relevant representations
 
-Measured (RESULTS.md): "push" and "pull" are the two terms of `W += beta (v - pull * W f) f^T`.
-pull=0 is the 1991 outer product, pull=1 is the delta rule. The best pull depends on the kernel: with the
+Measured (RESULTS.md): the "write" and "erase" terms (formerly "push" and "pull") are the two parts of `W += beta (v - erase * W f) f^T`.
+erase=0 is the 1991 outer product, erase=1 is the delta rule. The best erase depends on the kernel: with the
 non-negative `dpfp2` feature map a small pull (~0.2) beats both endpoints by a wide margin; with the signed
 `identity` kernel the outer product is already near-optimal and a large pull hurts under overload.
 
